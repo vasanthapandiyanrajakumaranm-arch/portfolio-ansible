@@ -16,10 +16,10 @@ pipeline {
         TEST_CONTAINER     = 'portfolio-ci-test'
         TEST_PORT          = '8081'
 
-        // Correct working Ansible inventory
+        // Working SSH inventory
         ANSIBLE_INVENTORY  = '/var/lib/jenkins/ansible/inventory.ini'
 
-        // Existing Ansible playbook
+        // Actual playbook location
         ANSIBLE_PLAYBOOK   = '/home/ubuntu/portfolio/ansible/deploy.yml'
     }
 
@@ -42,18 +42,14 @@ pipeline {
                 sh '''
                     set -eu
 
-                    echo "Checking portfolio files..."
-
                     test -f index.html
                     test -f styles.css
                     test -f Dockerfile
 
-                    echo "Checking Ansible files..."
-
                     test -r "$ANSIBLE_INVENTORY"
                     test -r "$ANSIBLE_PLAYBOOK"
 
-                    echo "All required files validated."
+                    echo "All files validated successfully"
                 '''
             }
         }
@@ -68,7 +64,7 @@ pipeline {
                         -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest \
                         .
 
-                    echo "Docker image build successful."
+                    echo "Docker image built successfully"
                 '''
             }
         }
@@ -85,12 +81,12 @@ pipeline {
                         -p ${TEST_PORT}:80 \
                         ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}
 
-                    echo "Testing website..."
+                    sleep 5
 
                     curl --fail --retry 5 --retry-delay 2 \
                         http://127.0.0.1:${TEST_PORT}/
 
-                    echo "Docker container test successful."
+                    echo "Website test successful"
                 '''
             }
         }
@@ -99,7 +95,7 @@ pipeline {
             steps {
                 withCredentials([
                     usernamePassword(
-                        credentialsId: "${DOCKER_CREDENTIALS}",
+                        credentialsId: 'dockerhub-creds',
                         usernameVariable: 'DOCKER_USER',
                         passwordVariable: 'DOCKER_PASS'
                     )
@@ -121,10 +117,9 @@ pipeline {
                     set -eu
 
                     docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}
-
                     docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
 
-                    echo "Docker Hub push successful."
+                    echo "Docker Hub push successful"
                 '''
             }
         }
@@ -135,10 +130,9 @@ pipeline {
                     set -eu
 
                     echo "Checking SSH key..."
-
                     test -r /var/lib/jenkins/.ssh/id_ed25519
 
-                    echo "Checking Ansible connectivity..."
+                    echo "Checking Ansible connection..."
 
                     ansible webservers \
                         -i "$ANSIBLE_INVENTORY" \
@@ -152,7 +146,7 @@ pipeline {
                         -e "image_tag=${IMAGE_TAG}" \
                         -e "docker_image=${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
 
-                    echo "Ansible deployment successful."
+                    echo "Deployment successful"
                 '''
             }
         }
@@ -167,8 +161,8 @@ pipeline {
         }
 
         success {
-            echo 'SUCCESS: All CI/CD stages completed!'
-            echo 'Portfolio deployed successfully.'
+            echo 'SUCCESS: CI/CD pipeline completed!'
+            echo 'Portfolio deployed successfully!'
         }
 
         failure {
