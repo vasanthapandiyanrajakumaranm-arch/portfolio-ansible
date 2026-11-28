@@ -7,6 +7,7 @@ pipeline {
         IMAGE_NAME = 'portfolio'
         TEST_CONTAINER = 'portfolio-ci-test'
         TEST_PORT = '8081'
+        ANSIBLE_INVENTORY = '/var/lib/jenkins/ansible/inventory.ini'
     }
 
     stages {
@@ -21,9 +22,13 @@ pipeline {
             steps {
                 sh '''
                     set -e
+
                     test -f index.html
                     test -f styles.css
-                    echo "Portfolio files verified"
+                    test -f Dockerfile
+                    test -f ansible/deploy.yml
+
+                    echo "Portfolio source validation successful"
                 '''
             }
         }
@@ -32,8 +37,13 @@ pipeline {
             steps {
                 sh '''
                     set -e
-                    docker build -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER} .
-                    docker tag ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER} ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
+
+                    docker build \
+                      -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER} .
+
+                    docker tag \
+                      ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER} \
+                      ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
                 '''
             }
         }
@@ -46,16 +56,19 @@ pipeline {
                     docker rm -f ${TEST_CONTAINER} || true
 
                     docker run -d \
-                        --name ${TEST_CONTAINER} \
-                        -p ${TEST_PORT}:80 \
-                        ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}
+                      --name ${TEST_CONTAINER} \
+                      -p ${TEST_PORT}:80 \
+                      ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}
 
-                    sleep 3
+                    sleep 5
 
-                    curl --fail http://localhost:${TEST_PORT}/
-                    curl --fail http://localhost:${TEST_PORT}/styles.css
+                    curl --fail --retry 5 --retry-delay 2 \
+                      http://localhost:${TEST_PORT}/
 
-                    echo "Docker container test passed"
+                    curl --fail \
+                      http://localhost:${TEST_PORT}/styles.css
+
+                    echo "Container testing successful"
                 '''
             }
         }
@@ -69,9 +82,10 @@ pipeline {
                 )]) {
                     sh '''
                         set +x
+
                         echo "$DOCKER_PASS" | docker login \
-                            --username "$DOCKER_USER" \
-                            --password-stdin
+                          --username "$DOCKER_USER" \
+                          --password-stdin
                     '''
                 }
             }
@@ -81,7 +95,9 @@ pipeline {
             steps {
                 sh '''
                     set -e
+
                     docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}
+
                     docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
                 '''
             }
@@ -92,11 +108,14 @@ pipeline {
                 sh '''
                     set -e
 
+                    test -f "${ANSIBLE_INVENTORY}"
+                    test -f "${WORKSPACE}/ansible/deploy.yml"
+
                     ansible-playbook \
-                        -i /var/lib/jenkins/ansible/inventory.ini \
-                        /var/lib/jenkins/ansible/deploy.yml \
-                        -e image_tag=${BUILD_NUMBER} \
-                        -e docker_image=${DOCKERHUB_USERNAME}/${IMAGE_NAME}
+                      -i "${ANSIBLE_INVENTORY}" \
+                      "${WORKSPACE}/ansible/deploy.yml" \
+                      -e "image_tag=${BUILD_NUMBER}" \
+                      -e "docker_image=${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
                 '''
             }
         }
@@ -106,7 +125,17 @@ pipeline {
         always {
             sh '''
                 docker rm -f ${TEST_CONTAINER} || true
+                docker logout || true
             '''
+        }
+
+        success {
+            echo 'Portfolio CI/CD pipeline completed successfully!'
+            echo 'Website deployment completed.'
+        }
+
+        failure {
+            echo 'Pipeline failed. Check Console Output for the failed stage.'
         }
     }
 }
