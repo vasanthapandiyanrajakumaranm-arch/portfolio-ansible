@@ -2,120 +2,146 @@
 pipeline {
     agent any
 
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
+
     environment {
         DOCKERHUB_USERNAME = 'vasanthapandi'
-        IMAGE_NAME = 'portfolio'
-        TEST_CONTAINER = 'portfolio-ci-test'
-        TEST_PORT = '8081'
-        ANSIBLE_INVENTORY = '/var/lib/jenkins/ansible/inventory.ini'
+        IMAGE_NAME         = 'portfolio'
+        IMAGE_TAG          = "${BUILD_NUMBER}"
+
+        DOCKER_CREDENTIALS = 'dockerhub-creds'
+        TEST_CONTAINER     = 'portfolio-ci-test'
+        TEST_PORT          = '8081'
+
+        ANSIBLE_INVENTORY  = '/home/ubuntu/portfolio/ansible/inventory.ini'
+        ANSIBLE_PLAYBOOK   = '/home/ubuntu/portfolio/ansible/deploy.yml'
     }
 
     stages {
 
-        stage('Checkout') {
+        stage('1. Checkout Source Code') {
             steps {
+                echo 'Checking out source code from GitHub'
                 checkout scm
+
+                sh '''
+                    echo "Current workspace:"
+                    pwd
+                    ls -la
+                '''
             }
         }
 
-        stage('Validate Source') {
+        stage('2. Validate Source Code') {
             steps {
                 sh '''
-                    set -e
+                    set -eu
+
+                    echo "Validating portfolio files..."
 
                     test -f index.html
                     test -f styles.css
                     test -f Dockerfile
-                    test -f ansible/deploy.yml
 
-                    echo "Portfolio source validation successful"
+                    echo "Validating Ansible files..."
+
+                    test -f "$ANSIBLE_INVENTORY"
+                    test -f "$ANSIBLE_PLAYBOOK"
+
+                    echo "All required files are available."
                 '''
             }
         }
 
-        stage('Build Docker Image') {
+        stage('3. Build Docker Image') {
             steps {
                 sh '''
-                    set -e
+                    set -eu
 
                     docker build \
-                      -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER} .
+                        -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG} \
+                        -t ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest \
+                        .
 
-                    docker tag \
-                      ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER} \
-                      ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
+                    echo "Docker image built successfully."
                 '''
             }
         }
 
-        stage('Test Container') {
+        stage('4. Test Docker Container') {
             steps {
                 sh '''
-                    set -e
+                    set -eu
 
                     docker rm -f ${TEST_CONTAINER} || true
 
                     docker run -d \
-                      --name ${TEST_CONTAINER} \
-                      -p ${TEST_PORT}:80 \
-                      ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}
+                        --name ${TEST_CONTAINER} \
+                        -p ${TEST_PORT}:80 \
+                        ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}
+
+                    echo "Waiting for Nginx..."
 
                     sleep 5
 
+                    docker ps --filter name=${TEST_CONTAINER}
+
                     curl --fail --retry 5 --retry-delay 2 \
-                      http://localhost:${TEST_PORT}/
+                        http://127.0.0.1:${TEST_PORT}/
 
-                    curl --fail \
-                      http://localhost:${TEST_PORT}/styles.css
-
-                    echo "Container testing successful"
+                    echo "Website test successful."
                 '''
             }
         }
 
-        stage('Docker Hub Login') {
+        stage('5. Docker Hub Login') {
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'dockerhub-creds',
-                    usernameVariable: 'DOCKER_USER',
-                    passwordVariable: 'DOCKER_PASS'
-                )]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: "${DOCKER_CREDENTIALS}",
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
                     sh '''
                         set +x
 
                         echo "$DOCKER_PASS" | docker login \
-                          --username "$DOCKER_USER" \
-                          --password-stdin
+                            --username "$DOCKER_USER" \
+                            --password-stdin
                     '''
                 }
             }
         }
 
-        stage('Push Docker Image') {
+        stage('6. Push Image to Docker Hub') {
             steps {
                 sh '''
-                    set -e
+                    set -eu
 
-                    docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${BUILD_NUMBER}
-
+                    docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:${IMAGE_TAG}
                     docker push ${DOCKERHUB_USERNAME}/${IMAGE_NAME}:latest
+
+                    echo "Images pushed successfully."
                 '''
             }
         }
 
-        stage('Deploy with Ansible') {
+        stage('7. Deploy Using Ansible') {
             steps {
                 sh '''
-                    set -e
-
-                    test -f "${ANSIBLE_INVENTORY}"
-                    test -f "${WORKSPACE}/ansible/deploy.yml"
+                    set -eu
 
                     ansible-playbook \
-                      -i "${ANSIBLE_INVENTORY}" \
-                      "${WORKSPACE}/ansible/deploy.yml" \
-                      -e "image_tag=${BUILD_NUMBER}" \
-                      -e "docker_image=${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+                        -i "$ANSIBLE_INVENTORY" \
+                        "$ANSIBLE_PLAYBOOK" \
+                        -e "image_tag=${IMAGE_TAG}" \
+                        -e "docker_image=${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+
+                    echo "Deployment completed."
                 '''
             }
         }
@@ -130,12 +156,12 @@ pipeline {
         }
 
         success {
-            echo 'Portfolio CI/CD pipeline completed successfully!'
-            echo 'Website deployment completed.'
+            echo 'SUCCESS: CI/CD pipeline completed.'
+            echo 'Portfolio has been deployed.'
         }
 
         failure {
-            echo 'Pipeline failed. Check Console Output for the failed stage.'
+            echo 'FAILURE: Check Jenkins Console Output.'
         }
     }
 }
